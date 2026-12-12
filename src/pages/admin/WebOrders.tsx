@@ -24,7 +24,7 @@ import {
   Search, Loader2, Package, Clock, PhoneOff, ThumbsUp,
   PhoneCall, Pause, CalendarClock, CheckCircle2, XCircle,
   Pencil, StickyNote, Tag, AlertTriangle, RotateCcw,
-  ArrowRightCircle, Repeat, Copy, ChevronLeft, ChevronRight, Shield, Trash2,
+  ArrowRightCircle, Repeat, Copy, ChevronLeft, ChevronRight, Shield, Trash2, Eye,
 } from "lucide-react";
 import { SourceBadge } from "@/components/admin/SourceBadge";
 import { CreatedByBadge } from "@/components/admin/CreatedByBadge";
@@ -108,6 +108,7 @@ export default function WebOrders() {
     setSearchParams(params, { replace: true });
   }, [statusFilter, dateRange, paymentFilter]);
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
+  const [selectedIncomplete, setSelectedIncomplete] = useState<any>(null);
   const [page, setPage] = useState(0);
   const [preDateDialog, setPreDateDialog] = useState<{ orderId: string; oldStatus: string } | null>(null);
   const [preDateValue, setPreDateValue] = useState("");
@@ -486,6 +487,32 @@ export default function WebOrders() {
     },
   });
 
+  const filteredIncompleteOrders = useMemo(() => {
+    if (!incompleteOrders) return [];
+    const q = search.trim().toLowerCase();
+    if (!q) return incompleteOrders;
+    return incompleteOrders.filter((inc: any) =>
+      (inc.customer_name || "").toLowerCase().includes(q) ||
+      (inc.phone || "").toLowerCase().includes(q) ||
+      (inc.address || "").toLowerCase().includes(q)
+    );
+  }, [incompleteOrders, search]);
+
+  // Delete incomplete order mutation
+  const deleteIncompleteMutation = useMutation({
+    mutationFn: async (incId: string) => {
+      const { error } = await supabase.from("incomplete_orders").delete().eq("id", incId);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["incomplete-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["incomplete-phones-for-tags"] });
+      setSelectedIncomplete(null);
+      toast.success(t("ইনকমপ্লিট অর্ডার ডিলিট হয়েছে", "Incomplete order deleted"));
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   // Convert incomplete order to real order
   const convertMutation = useMutation({
     mutationFn: async (inc: any) => {
@@ -493,31 +520,75 @@ export default function WebOrders() {
       if (!cart || cart.length === 0) {
         throw new Error(t("এই অসম্পূর্ণ অর্ডারে কোনো পণ্য নেই। অর্ডারে রূপান্তর করা সম্ভব নয়।", "No products in this incomplete order. Cannot convert."));
       }
-      const totalAmount = cart.reduce((sum: number, item: any) => sum + (item.price || 0) * (item.quantity || 1), 0);
+      const totalAmount = cart.reduce((sum: number, item: any) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 1), 0);
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-      // Create order via RPC
-      const { data: orderData, error: orderErr } = await supabase.rpc("place_order", {
-        p_customer_name: inc.customer_name || "Unknown",
-        p_phone: inc.phone,
-        p_address: inc.address || "",
-        p_total_amount: totalAmount,
-      });
-      if (orderErr) throw orderErr;
-      const newOrder = (orderData as any)?.[0];
-      if (!newOrder) throw new Error("Order creation failed");
+      // Get sequential invoice number
+      let orderNumber: string | null = null;
+      try {
+        const { data: seqNo } = await supabase.rpc("get_next_invoice_number" as any);
+        if (seqNo) orderNumber = String(seqNo);
+      } catch {
+        // Trigger will assign invoice number automatically
+      }
 
-      if (cart.length > 0) {
-        const items = cart.map((item: any) => ({
+      const { data: sess } = await supabase.auth.getSession();
+      const adminId = sess?.session?.user?.id || null;
+
+      const insertData: any = {
+        customer_name: (inc.customer_name || "Unknown").trim(),
+        phone: (inc.phone || "").trim(),
+        address: (inc.address || "").trim(),
+        total_amount: totalAmount,
+        delivery_charge: 0,
+        discount: 0,
+        advance: 0,
+        status: "pending",
+        traffic_source: "web",
+        created_by_admin_id: adminId,
+      };
+      if (orderNumber) {
+        insertData.order_id = orderNumber;
+        insertData.customer_facing_id = orderNumber;
+      }
+
+      const { data: newOrder, error: orderErr } = await supabase
+        .from("orders")
+        .insert(insertData)
+        .select()
+        .single();
+      if (orderErr || !newOrder) throw orderErr || new Error("Order creation failed");
+
+      // Resolve product UUIDs if slugs were stored in cart_snapshot
+      const slugs = cart
+        .map((it: any) => String(it.slug || it.id || "").trim())
+        .filter((v: string) => v && !UUID_RE.test(v));
+      const slugToUuid: Record<string, string> = {};
+      if (slugs.length > 0) {
+        const { data: prods } = await supabase
+          .from("products")
+          .select("id, slug")
+          .in("slug", Array.from(new Set(slugs)));
+        prods?.forEach((p: any) => {
+          if (p.slug && p.id) slugToUuid[p.slug] = p.id;
+        });
+      }
+
+      const items = cart.map((item: any) => {
+        const rawId = String(item.id || "").trim();
+        const rawSlug = String(item.slug || rawId).trim();
+        const resolvedId = UUID_RE.test(rawId) ? rawId : (slugToUuid[rawSlug] || null);
+        return {
           order_id: newOrder.id,
-          product_id: item.id || "00000000-0000-0000-0000-000000000000",
+          product_id: resolvedId,
           product_name: item.name || "Unknown",
           product_image: item.image || null,
-          quantity: item.quantity || 1,
-          unit_price: item.price || 0,
-        }));
-        const { error: itemErr } = await supabase.from("order_items").insert(items);
-        if (itemErr) throw itemErr;
-      }
+          quantity: Number(item.quantity) || 1,
+          unit_price: Number(item.price) || 0,
+        };
+      });
+      const { error: itemErr } = await supabase.from("order_items").insert(items);
+      if (itemErr) throw itemErr;
 
       // Delete incomplete order
       const { error: delErr } = await supabase.from("incomplete_orders").delete().eq("id", inc.id);
@@ -528,6 +599,7 @@ export default function WebOrders() {
     onSuccess: (newOrder) => {
       queryClient.invalidateQueries({ queryKey: ["incomplete-orders"] });
       queryClient.invalidateQueries({ queryKey: ["web-orders"] });
+      setSelectedIncomplete(null);
       toast.success(t("অর্ডারে রূপান্তর হয়েছে", "Converted to order"));
       navigate(`/admin/orders/edit/${newOrder.order_id || newOrder.id}`);
     },
@@ -1023,12 +1095,26 @@ export default function WebOrders() {
       )}
       {statusFilter === "incomplete" && (
         <Card>
+          <CardHeader className="pb-3">
+            <div className="flex flex-col sm:flex-row gap-3 sm:items-center flex-wrap">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Input
+                  placeholder={t("নাম, ফোন বা ঠিকানা খুঁজুন...", "Search name, phone or address...")}
+                  className="pl-9"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <DateRangeFilter value={dateRange} onChange={setDateRange} />
+            </div>
+          </CardHeader>
           <CardContent className="p-0">
             {incompleteLoading ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
               </div>
-            ) : !incompleteOrders?.length ? (
+            ) : !filteredIncompleteOrders.length ? (
               <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
                 <AlertTriangle className="w-12 h-12 mb-3 opacity-40" />
                 <p>{t("কোনো ইনকমপ্লিট অর্ডার নেই", "No incomplete orders")}</p>
@@ -1043,65 +1129,148 @@ export default function WebOrders() {
                       <TableHead>{t("কারণ", "Reason")}</TableHead>
                       <TableHead className="text-center">{t("চেষ্টা", "Attempts")}</TableHead>
                       <TableHead>{t("কার্ট", "Cart")}</TableHead>
+                      <TableHead className="text-right">{t("মোট", "Total")}</TableHead>
                       <TableHead>{t("সময়", "Time")}</TableHead>
                       <TableHead className="text-center">{t("অ্যাকশন", "Action")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {incompleteOrders.map((inc: any) => {
+                    {filteredIncompleteOrders.map((inc: any) => {
                       const cart = Array.isArray(inc.cart_snapshot) ? inc.cart_snapshot : [];
-                      const timeAgo = formatDistanceToNow(new Date(inc.updated_at), { addSuffix: true, locale: bn });
+                      const cartTotal = cart.reduce((sum: number, it: any) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
+                      const timeAgo = formatDistanceToNow(new Date(inc.updated_at || inc.created_at), { addSuffix: true, locale: bn });
                       return (
-                        <TableRow key={inc.id}>
-                          <TableCell className="min-w-[120px]">
-                            <p className="font-medium text-sm">{inc.customer_name || "—"}</p>
-                            <p className="text-[11px] text-muted-foreground line-clamp-1">{inc.address || ""}</p>
+                        <TableRow key={inc.id} className="hover:bg-muted/40">
+                          <TableCell className="min-w-[140px]">
+                            <button
+                              type="button"
+                              className="text-left group"
+                              onClick={() => { setFraudData(null); setSelectedIncomplete(inc); }}
+                            >
+                              <p className="font-medium text-sm text-primary group-hover:underline">
+                                {inc.customer_name || t("নাম নেই", "No Name")}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground line-clamp-1">{inc.address || "—"}</p>
+                            </button>
                           </TableCell>
-                          <TableCell className="text-sm">{inc.phone}</TableCell>
-                          <TableCell className="min-w-[160px]">
-                            <p className="text-xs text-destructive font-medium">{inc.reason}</p>
+                          <TableCell className="text-sm font-medium">
+                            <button
+                              type="button"
+                              className="hover:text-primary hover:underline"
+                              onClick={() => { setFraudData(null); setSelectedIncomplete(inc); }}
+                            >
+                              {inc.phone}
+                            </button>
+                          </TableCell>
+                          <TableCell className="min-w-[150px]">
+                            <p className="text-xs text-destructive font-medium">{inc.reason || t("ফর্ম অসম্পূর্ণ", "Incomplete form")}</p>
                           </TableCell>
                           <TableCell className="text-center">
                             <Badge variant={inc.attempt_count > 1 ? "destructive" : "secondary"} className="text-xs">
                               <RotateCcw className="w-3 h-3 mr-1" />
-                              {inc.attempt_count}
+                              {inc.attempt_count || 1}
                             </Badge>
                           </TableCell>
-                          <TableCell className="min-w-[60px]">
-                            <div className="flex items-center gap-1">
+                          <TableCell className="min-w-[80px]">
+                            <button
+                              type="button"
+                              className="flex items-center gap-1"
+                              onClick={() => { setFraudData(null); setSelectedIncomplete(inc); }}
+                            >
                               {cart.slice(0, 2).map((item: any, idx: number) => (
-                                item.image ? (
-                                  <img key={idx} src={item.image} alt={item.name} className="w-7 h-7 rounded border border-border object-cover" />
-                                ) : (
-                                  <div key={idx} className="w-7 h-7 rounded border border-border bg-muted flex items-center justify-center">
-                                    <Package className="w-3 h-3 text-muted-foreground" />
-                                  </div>
-                                )
+                                <ProductImgWithFallback
+                                  key={idx}
+                                  src={item.image || null}
+                                  alt={item.name || ""}
+                                  className="w-8 h-8 rounded border border-border object-cover"
+                                  iconSize="w-3 h-3"
+                                />
                               ))}
                               {cart.length > 2 && <span className="text-[11px] text-muted-foreground">+{cart.length - 2}</span>}
                               {cart.length === 0 && <span className="text-xs text-muted-foreground">—</span>}
-                            </div>
+                            </button>
+                          </TableCell>
+                          <TableCell className="text-right font-semibold whitespace-nowrap">
+                            ৳{cartTotal}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{timeAgo}</TableCell>
                           <TableCell className="text-center">
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    variant="outline"
-                                    size="icon"
-                                    className="h-7 w-7"
-                                    disabled={convertMutation.isPending}
-                                    onClick={() => convertMutation.mutate(inc)}
-                                  >
-                                    <ArrowRightCircle className="w-3.5 h-3.5" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent side="top" className="text-xs">
-                                  {t("অর্ডারে কনভার্ট করুন", "Convert to Order")}
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                            <div className="flex items-center justify-center gap-1">
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-8 w-8"
+                                      onClick={() => { setFraudData(null); setSelectedIncomplete(inc); }}
+                                    >
+                                      <Eye className="w-4 h-4" />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="top" className="text-xs">
+                                    {t("বিস্তারিত দেখুন", "View Details")}
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-8 w-8 text-primary hover:bg-primary/10"
+                                      onClick={() => navigate(`/admin/orders/create?incompleteId=${inc.id}`)}
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="top" className="text-xs">
+                                    {t("অর্ডার এডিটরে ওপেন করুন", "Open in Order Editor")}
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="outline"
+                                      size="icon"
+                                      className="h-8 w-8"
+                                      disabled={convertMutation.isPending}
+                                      onClick={() => convertMutation.mutate(inc)}
+                                    >
+                                      <ArrowRightCircle className="w-4 h-4" />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="top" className="text-xs">
+                                    {t("অর্ডারে কনভার্ট করুন", "Convert to Order")}
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
+                                      disabled={deleteIncompleteMutation.isPending}
+                                      onClick={() => {
+                                        if (window.confirm(t(`ইনকমপ্লিট অর্ডার (${inc.phone}) ডিলিট করবেন?`, `Delete incomplete order (${inc.phone})?`))) {
+                                          deleteIncompleteMutation.mutate(inc.id);
+                                        }
+                                      }}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="top" className="text-xs">
+                                    {t("ডিলিট করুন", "Delete")}
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
@@ -1245,6 +1414,157 @@ export default function WebOrders() {
 
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Incomplete Order detail dialog */}
+      <Dialog open={!!selectedIncomplete} onOpenChange={() => setSelectedIncomplete(null)}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="font-display flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-destructive" />
+                {t("ইনকমপ্লিট অর্ডার", "Incomplete Order")}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5 mr-6"
+                onClick={() => {
+                  const incId = selectedIncomplete?.id;
+                  setSelectedIncomplete(null);
+                  navigate(`/admin/orders/create?incompleteId=${incId}`);
+                }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {t("এডিট / ওপেন করুন", "Open in Editor")}
+              </Button>
+            </DialogTitle>
+          </DialogHeader>
+          {selectedIncomplete && (() => {
+            const cart = Array.isArray(selectedIncomplete.cart_snapshot) ? selectedIncomplete.cart_snapshot : [];
+            const cartTotal = cart.reduce((sum: number, it: any) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
+            return (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <p className="text-muted-foreground">{t("কাস্টমার", "Customer")}</p>
+                    <p className="font-semibold">{selectedIncomplete.customer_name || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">{t("ফোন", "Phone")}</p>
+                    <p className="font-semibold">{selectedIncomplete.phone}</p>
+                  </div>
+                  <div className="col-span-2">
+                    <p className="text-muted-foreground">{t("ঠিকানা", "Address")}</p>
+                    <p className="font-semibold">{selectedIncomplete.address || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">{t("কারণ", "Reason")}</p>
+                    <p className="text-xs font-medium text-destructive">{selectedIncomplete.reason || t("ফর্ম অসম্পূর্ণ", "Incomplete form")}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">{t("সর্বমোট (কার্ট)", "Cart Total")}</p>
+                    <p className="font-bold text-primary text-lg">৳{cartTotal}</p>
+                  </div>
+                </div>
+
+                {/* Fraud Checker */}
+                <div className="border-t border-border pt-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <Shield className="w-4 h-4 text-primary" />
+                      {t("ফ্রড চেকার", "Fraud Checker")}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="gap-1.5"
+                      disabled={fraudLoading || !selectedIncomplete.phone}
+                      onClick={() => runFraudCheck(selectedIncomplete.phone)}
+                    >
+                      {fraudLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Shield className="w-3.5 h-3.5" />}
+                      {fraudLoading ? t("চেক হচ্ছে...", "Checking...") : t("চেক করুন", "Check")}
+                    </Button>
+                  </div>
+                  {fraudData && <FraudResultCard data={fraudData} />}
+                  {!fraudData && !fraudLoading && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("ফোন নম্বর দিয়ে কুরিয়ার সাকসেস রেশিও চেক করুন।", "Check courier success ratio for the customer's phone.")}
+                    </p>
+                  )}
+                </div>
+
+                {/* Products */}
+                <div className="border-t border-border pt-3">
+                  <p className="font-semibold mb-2">{t("কার্টের পণ্যসমূহ", "Cart Products")}</p>
+                  {cart.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t("কোনো পণ্য নেই", "No products")}</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {cart.map((item: any, idx: number) => (
+                        <div key={idx} className="flex items-center gap-3 p-2 rounded-lg bg-muted/40">
+                          <ProductImgWithFallback
+                            src={item.image || null}
+                            alt={item.name || ""}
+                            className="w-10 h-10 rounded border border-border object-cover"
+                            iconSize="w-4 h-4"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium line-clamp-1">{item.name}</p>
+                            <p className="text-xs text-muted-foreground">৳{Number(item.price) || 0} × {Number(item.quantity) || 1}</p>
+                          </div>
+                          <p className="text-sm font-bold text-primary">৳{(Number(item.price) || 0) * (Number(item.quantity) || 1)}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Actions */}
+                <div className="border-t border-border pt-3 flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    className="gap-1.5"
+                    disabled={deleteIncompleteMutation.isPending}
+                    onClick={() => {
+                      if (window.confirm(t(`ইনকমপ্লিট অর্ডার (${selectedIncomplete.phone}) ডিলিট করবেন?`, `Delete incomplete order (${selectedIncomplete.phone})?`))) {
+                        deleteIncompleteMutation.mutate(selectedIncomplete.id);
+                      }
+                    }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {t("ডিলিট করুন", "Delete")}
+                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => {
+                        const incId = selectedIncomplete.id;
+                        setSelectedIncomplete(null);
+                        navigate(`/admin/orders/create?incompleteId=${incId}`);
+                      }}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      {t("এডিট করে কনফার্ম", "Edit & Confirm")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="gap-1.5"
+                      disabled={convertMutation.isPending}
+                      onClick={() => convertMutation.mutate(selectedIncomplete)}
+                    >
+                      {convertMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRightCircle className="w-3.5 h-3.5" />}
+                      {t("অর্ডারে কনভার্ট", "Convert to Order")}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 

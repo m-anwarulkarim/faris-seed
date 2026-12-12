@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Check, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
@@ -10,6 +10,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { placeOrder } from "@/lib/placeOrder";
 import { saveIncompleteOrder } from "@/lib/incompleteOrders";
+import { trackEvent } from "@/hooks/useAnalyticsTracker";
+import { trackInitiateCheckout } from "@/components/TrackingScripts";
 import type { Product } from "@/data/products";
 import { bn, formatBDPhone } from "@/lib/format";
 import { getPackOffersFromDb, getPackOffers, type PackOptionRow } from "@/lib/pack-offers";
@@ -32,6 +34,7 @@ export function OrderForm({
   const unitPrice = Math.round((selectedOffer.price / quantity) * 100) / 100;
   const deliveryCharge = selectedOffer.delivery_charge ?? (quantity > 1 ? 0 : 70);
   const total = selectedOffer.price + deliveryCharge;
+  const checkoutStartedRef = useRef(false);
 
   // Auto-capture incomplete order as soon as customer enters 11-digit mobile number
   useEffect(() => {
@@ -46,23 +49,33 @@ export function OrderForm({
         items: [
           {
             id: product.id || product.slug,
-            name: `${product.name} (${quantity} প্যাকেট)`,
+            slug: product.slug,
+            name: product.name,
             image: product.image || null,
-            price: selectedOffer.price,
-            quantity: 1,
+            price: unitPrice,
+            quantity,
           },
         ],
       });
     }, 800);
 
     return () => clearTimeout(timer);
-  }, [form.phone, form.customerName, form.address, quantity, product.id, product.name, product.image, selectedOffer.price]);
+  }, [form.phone, form.customerName, form.address, quantity, product.id, product.slug, product.name, product.image, unitPrice]);
 
 
 
   function update(key: keyof typeof form, value: string) {
     const sanitizedValue = (key === "phone" || key === "altPhone") ? formatBDPhone(value) : value;
     setForm((f) => ({ ...f, [key]: sanitizedValue }));
+    if (!checkoutStartedRef.current && sanitizedValue.trim().length > 0) {
+      checkoutStartedRef.current = true;
+      void trackEvent("checkout_start", {
+        productId: product.id || product.slug,
+        productName: product.name,
+        metadata: { quantity, total },
+      });
+      trackInitiateCheckout(total, quantity, "BDT");
+    }
   }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {

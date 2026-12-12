@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { districts, getThanas } from "@/data/bangladeshLocations";
 import { parseAddressLocally, englishToBanglaDistrict } from "@/lib/localAddressParser";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { getDeliveryCharge } from "@/lib/delivery";
@@ -67,6 +67,8 @@ import type { OrderItem } from "./order-edit/types";
 
 export default function OrderEdit() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const incompleteId = searchParams.get("incompleteId");
   const navigate = useNavigate();
   const { t } = useLanguage();
   const queryClient = useQueryClient();
@@ -123,13 +125,15 @@ export default function OrderEdit() {
   const [showAltSmsComposer, setShowAltSmsComposer] = useState(false);
 
   const clearIncompleteByPhone = useCallback(async (rawPhone: string) => {
-    const normalizedPhone = rawPhone.trim();
-    if (!normalizedPhone) return;
+    const trimmed = rawPhone.trim();
+    const clean = trimmed.replace(/[\s-]/g, "");
+    const phones = Array.from(new Set([trimmed, clean].filter(Boolean)));
+    if (phones.length === 0) return;
 
     const { error } = await supabase
       .from("incomplete_orders")
       .delete()
-      .eq("phone", normalizedPhone);
+      .in("phone", phones);
 
     if (error) {
       console.error("Failed to clear incomplete order:", error);
@@ -199,6 +203,67 @@ export default function OrderEdit() {
 
   const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const isUuid = !!id && UUID_REGEX.test(id);
+
+  // Fetch incomplete order if opening from WebOrders Incomplete tab (?incompleteId=...)
+  const { data: incompleteOrder } = useQuery({
+    queryKey: ["incomplete-order-edit", incompleteId],
+    enabled: isNew && !!incompleteId,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("incomplete_orders")
+        .select("*")
+        .eq("id", incompleteId!)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+
+      // Resolve product UUIDs for any slug-based cart_snapshot items
+      const cart = Array.isArray(data.cart_snapshot) ? data.cart_snapshot : [];
+      const slugs = cart
+        .map((it: any) => String(it.slug || it.id || "").trim())
+        .filter((v: string) => v && !UUID_REGEX.test(v));
+      const slugMap: Record<string, { id: string; image: string | null }> = {};
+      if (slugs.length > 0) {
+        const { data: prods } = await supabase
+          .from("products")
+          .select("id, slug, product_image")
+          .in("slug", Array.from(new Set(slugs)));
+        prods?.forEach((p: any) => {
+          if (p.slug && p.id) slugMap[p.slug] = { id: p.id, image: p.product_image || null };
+        });
+      }
+
+      const normalizedItems: OrderItem[] = cart.map((it: any, idx: number) => {
+        const rawId = String(it.id || "").trim();
+        const rawSlug = String(it.slug || rawId).trim();
+        const resolved = UUID_REGEX.test(rawId) ? { id: rawId, image: null } : slugMap[rawSlug];
+        return {
+          product_id: resolved?.id || `inc-item-${idx}`,
+          product_name: it.name || "Unknown",
+          product_image: it.image || resolved?.image || null,
+          unit_price: Number(it.price) || 0,
+          quantity: Number(it.quantity) || 1,
+        };
+      });
+
+      return { ...data, normalizedItems };
+    },
+  });
+
+  const incompleteLoadedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isNew && incompleteOrder && incompleteLoadedRef.current !== incompleteOrder.id) {
+      incompleteLoadedRef.current = incompleteOrder.id;
+      setCustomerName(incompleteOrder.customer_name || "");
+      setPhone(incompleteOrder.phone || "");
+      setAddress(incompleteOrder.address || "");
+      setOriginalAddress(incompleteOrder.address || "");
+      setStatus("pending");
+      if (incompleteOrder.normalizedItems?.length) {
+        setItems(incompleteOrder.normalizedItems);
+      }
+    }
+  }, [isNew, incompleteOrder]);
 
   // Fetch order data if editing (by order_id like 101, customer_facing_id, or UUID id)
   const { data: order, isLoading: orderLoading } = useQuery({
@@ -775,7 +840,7 @@ export default function OrderEdit() {
           advance,
           delivery_charge: Number(deliveryCharge) || 0,
           created_by_admin_id: currentAdminId,
-          traffic_source: "manual",
+          traffic_source: incompleteId ? "web" : "manual",
           ...(finalStatus === "pre" && preDateValue ? { pre_date: preDateValue } : {}),
         };
         if (customOrderId.trim()) {
@@ -801,11 +866,11 @@ export default function OrderEdit() {
         }
         if (error) throw error;
 
-        // Insert items
+        // Insert items (ensure product_id is valid UUID or null)
         const { error: itemsErr } = await supabase.from("order_items").insert(
           items.map((i) => ({
             order_id: newOrder.id,
-            product_id: i.product_id,
+            product_id: i.product_id && UUID_REGEX.test(i.product_id) ? i.product_id : null,
             product_name: i.product_name,
             product_image: i.product_image,
             unit_price: i.unit_price,
@@ -814,6 +879,9 @@ export default function OrderEdit() {
         );
         if (itemsErr) throw itemsErr;
 
+        if (incompleteId) {
+          await supabase.from("incomplete_orders").delete().eq("id", incompleteId);
+        }
         await clearIncompleteByPhone(phone);
 
         // Log initial status history
@@ -877,7 +945,7 @@ export default function OrderEdit() {
         const { error: itemsErr } = await supabase.from("order_items").insert(
           items.map((i) => ({
             order_id: order!.id,
-            product_id: i.product_id,
+            product_id: i.product_id && UUID_REGEX.test(i.product_id) ? i.product_id : null,
             product_name: i.product_name,
             product_image: i.product_image,
             unit_price: i.unit_price,
@@ -1243,6 +1311,40 @@ export default function OrderEdit() {
           </Button>
         </div>
       </div>
+
+      {/* Incomplete order source banner */}
+      {isNew && incompleteOrder && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-3.5 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>{t("ইনকমপ্লিট অর্ডার থেকে ওপেন করা হয়েছে", "Opened from Incomplete Order")}</strong>
+              {" — "}
+              {t("কনফার্ম বা সেভ করলে এটি আসল অর্ডারে পরিণত হবে এবং ইনকমপ্লিট থেকে মুছে যাবে।", "Confirming or saving will convert this into a real order and remove it from Incomplete.")}
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2.5 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 gap-1"
+            onClick={async () => {
+              if (!window.confirm(t("এই ইনকমপ্লিট অর্ডারটি ডিলিট করবেন?", "Delete this incomplete order?"))) return;
+              const { error } = await supabase.from("incomplete_orders").delete().eq("id", incompleteOrder.id);
+              if (error) {
+                toast.error(error.message);
+                return;
+              }
+              queryClient.invalidateQueries({ queryKey: ["incomplete-orders"] });
+              toast.success(t("ইনকমপ্লিট অর্ডার ডিলিট হয়েছে", "Incomplete order deleted"));
+              navigate("/admin/orders/web?filter=incomplete");
+            }}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {t("ইনকমপ্লিট ডিলিট", "Delete Incomplete")}
+          </Button>
+        </div>
+      )}
 
       <div className={cn("grid grid-cols-1 gap-4", sidebarCollapsed ? "lg:grid-cols-1" : "lg:grid-cols-[1fr_280px]")}>
         {/* Main content */}

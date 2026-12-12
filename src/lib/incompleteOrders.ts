@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 
 export interface IncompleteCartItem {
   id?: string;
+  slug?: string;
   name: string;
   image?: string | null;
   price: number;
@@ -14,6 +15,7 @@ export interface IncompleteOrderInput {
   address?: string | null;
   items: IncompleteCartItem[];
   reason?: string;
+  incrementAttempt?: boolean;
 }
 
 /**
@@ -31,6 +33,18 @@ export async function saveIncompleteOrder(input: IncompleteOrderInput) {
   const reason = input.reason || "অর্ডার ফর্ম পূরণ করে ফেলে রাখা হয়েছে";
   const now = new Date().toISOString();
 
+  // Only increment attempt_count once per browser session (or when explicitly requested on submit error)
+  const sessionKey = `inc_attempt_${cleanPhone}`;
+  let shouldIncrement = Boolean(input.incrementAttempt);
+  try {
+    if (typeof window !== "undefined" && !sessionStorage.getItem(sessionKey)) {
+      shouldIncrement = true;
+      sessionStorage.setItem(sessionKey, "1");
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+
   try {
     const { data: existing } = await supabase
       .from("incomplete_orders")
@@ -39,6 +53,7 @@ export async function saveIncompleteOrder(input: IncompleteOrderInput) {
       .maybeSingle();
 
     if (existing) {
+      const nextCount = shouldIncrement ? (existing.attempt_count || 1) + 1 : (existing.attempt_count || 1);
       const { data, error } = await supabase
         .from("incomplete_orders")
         .update({
@@ -46,7 +61,7 @@ export async function saveIncompleteOrder(input: IncompleteOrderInput) {
           address: input.address?.trim() || null,
           cart_snapshot: input.items as any,
           reason,
-          attempt_count: (existing.attempt_count || 1) + 1,
+          attempt_count: nextCount,
           updated_at: now,
           visitor_id: visitorId,
         })
@@ -86,10 +101,17 @@ export async function saveIncompleteOrder(input: IncompleteOrderInput) {
  * Deletes the incomplete order when the real order is successfully confirmed.
  */
 export async function clearIncompleteOrder(phone: string) {
-  const cleanPhone = (phone || "").replace(/[\s-]/g, "").trim();
-  if (!cleanPhone) return;
+  const rawPhone = (phone || "").trim();
+  const cleanPhone = rawPhone.replace(/[\s-]/g, "");
+  if (!cleanPhone && !rawPhone) return;
   try {
-    await supabase.from("incomplete_orders").delete().eq("phone", cleanPhone);
+    const phones = Array.from(new Set([cleanPhone, rawPhone].filter(Boolean)));
+    await supabase.from("incomplete_orders").delete().in("phone", phones);
+    try {
+      if (typeof window !== "undefined") sessionStorage.removeItem(`inc_attempt_${cleanPhone}`);
+    } catch {
+      /* ignore */
+    }
   } catch (err) {
     console.warn("clearIncompleteOrder error:", err);
   }

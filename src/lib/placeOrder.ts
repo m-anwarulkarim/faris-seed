@@ -1,4 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
+import { detectTrafficSource } from "@/lib/trafficSource";
+import { trackEvent } from "@/hooks/useAnalyticsTracker";
+import { clearIncompleteOrder } from "@/lib/incompleteOrders";
 
 export interface PlaceOrderItem {
   productId?: string;
@@ -19,6 +22,62 @@ export interface PlaceOrderInput {
   items: PlaceOrderItem[];
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Resolve product IDs (UUID or slug) to real UUIDs from the products table.
+ */
+async function resolveProductUuidMap(items: PlaceOrderItem[]): Promise<Record<string, string>> {
+  const map: Record<string, string> = {};
+  const slugsToLookup: string[] = [];
+
+  for (const item of items) {
+    const raw = (item.productId || "").trim();
+    if (!raw) continue;
+    if (UUID_RE.test(raw)) {
+      map[raw] = raw;
+    } else {
+      slugsToLookup.push(raw);
+    }
+  }
+
+  if (slugsToLookup.length > 0) {
+    try {
+      const { data } = await supabase
+        .from("products")
+        .select("id, slug")
+        .in("slug", Array.from(new Set(slugsToLookup)));
+      data?.forEach((p: any) => {
+        if (p.slug && p.id) map[p.slug] = p.id;
+      });
+    } catch {
+      /* non-fatal */
+    }
+  }
+
+  return map;
+}
+
+/**
+ * Validate cached visitor_id exists in visitors table before attaching to orders
+ * so foreign key constraints never fail.
+ */
+async function getValidatedVisitorId(): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const cached = localStorage.getItem("visitor-id");
+    if (!cached || !UUID_RE.test(cached)) return null;
+    const { data } = await supabase
+      .from("visitors")
+      .select("id")
+      .eq("id", cached)
+      .maybeSingle();
+    return data?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Saves an order into the backend database (orders + order_items)
  * so it appears in the admin dashboard and generates a customer invoice.
@@ -28,13 +87,23 @@ export async function placeOrder(input: PlaceOrderInput) {
   const discount = input.discount ?? 0;
   const grandTotal = subtotal + input.deliveryCharge - discount;
 
-  // 1. Generate sequential numeric invoice number (e.g. 103, 104...)
-  let orderNumber: string | null = null;
+  // 1. Run pre-insert lookups in parallel (invoice sequence, product UUIDs, visitor check)
+  const [seqResult, productUuidMap, validVisitorId] = await Promise.all([
+    Promise.resolve(supabase.rpc("get_next_invoice_number" as any))
+      .then((r) => (r.data ? String(r.data) : null))
+      .catch(() => null),
+    resolveProductUuidMap(input.items),
+    getValidatedVisitorId(),
+  ]);
+
+  let trafficSource = "web";
   try {
-    const { data: seqNo } = await supabase.rpc("get_next_invoice_number" as any);
-    if (seqNo) orderNumber = String(seqNo);
+    if (typeof window !== "undefined") {
+      const detected = detectTrafficSource();
+      if (detected?.traffic_source) trafficSource = detected.traffic_source;
+    }
   } catch {
-    // If RPC fails, the PostgreSQL trigger trg_set_order_invoice_id will automatically assign it
+    /* fallback to web */
   }
 
   // 2. Insert into orders table
@@ -48,10 +117,12 @@ export async function placeOrder(input: PlaceOrderInput) {
     discount: discount,
     status: "pending",
     note: input.note?.trim() || null,
+    traffic_source: trafficSource,
+    visitor_id: validVisitorId,
   };
-  if (orderNumber) {
-    insertPayload.order_id = orderNumber;
-    insertPayload.customer_facing_id = orderNumber;
+  if (seqResult) {
+    insertPayload.order_id = seqResult;
+    insertPayload.customer_facing_id = seqResult;
   }
 
   const { data: order, error: orderErr } = await supabase
@@ -65,15 +136,20 @@ export async function placeOrder(input: PlaceOrderInput) {
     throw orderErr || new Error("Order creation failed");
   }
 
-  // 2. Insert into order_items table
+  // 3. Insert into order_items table (with resolved UUID product_id)
   const { error: itemsErr } = await supabase.from("order_items").insert(
-    input.items.map((i) => ({
-      order_id: order.id,
-      product_name: i.productName,
-      product_image: i.productImage || null,
-      quantity: i.quantity,
-      unit_price: i.unitPrice,
-    }))
+    input.items.map((i) => {
+      const rawId = (i.productId || "").trim();
+      const resolvedId = rawId ? productUuidMap[rawId] || (UUID_RE.test(rawId) ? rawId : null) : null;
+      return {
+        order_id: order.id,
+        product_id: resolvedId,
+        product_name: i.productName,
+        product_image: i.productImage || null,
+        quantity: i.quantity,
+        unit_price: i.unitPrice,
+      };
+    })
   );
 
   if (itemsErr) {
@@ -81,13 +157,17 @@ export async function placeOrder(input: PlaceOrderInput) {
     throw itemsErr;
   }
 
-  // Clear any incomplete order for this phone
-  void supabase
-    .from("incomplete_orders")
-    .delete()
-    .eq("phone", input.phone.trim());
+  // 4. Clear any incomplete order for this phone & track funnel event
+  void clearIncompleteOrder(input.phone);
+  void trackEvent("order_placed", {
+    metadata: {
+      orderId: order.customer_facing_id || order.order_id || order.id,
+      total: grandTotal,
+      itemCount: input.items.length,
+    },
+  });
 
-  // 3. Save local snapshot for thank-you page / invoice
+  // 5. Save local snapshot for thank-you page / invoice
   try {
     localStorage.setItem(
       "last_order_invoice",
@@ -101,9 +181,11 @@ export async function placeOrder(input: PlaceOrderInput) {
         delivery_charge: input.deliveryCharge,
         discount,
         total_amount: grandTotal,
-        product_ids: input.items.map((i) => i.productId).filter(Boolean),
+        product_ids: input.items
+          .map((i) => (i.productId ? productUuidMap[i.productId] || i.productId : null))
+          .filter(Boolean),
         items: input.items.map((i) => ({
-          product_id: i.productId,
+          product_id: i.productId ? productUuidMap[i.productId] || i.productId : undefined,
           product_name: i.productName,
           quantity: i.quantity,
           unit_price: i.unitPrice,
@@ -116,4 +198,3 @@ export async function placeOrder(input: PlaceOrderInput) {
 
   return order;
 }
-

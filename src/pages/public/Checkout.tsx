@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Check, Download, Loader2, ShieldCheck, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +16,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cartDeliveryCharge, cartSubtotal, clearCart, useCart } from "@/data/cart";
 import { placeOrder } from "@/lib/placeOrder";
 import { saveIncompleteOrder } from "@/lib/incompleteOrders";
+import { trackEvent } from "@/hooks/useAnalyticsTracker";
+import { trackInitiateCheckout } from "@/components/TrackingScripts";
 import { bn, formatBDPhone } from "@/lib/format";
 
 
@@ -33,6 +35,19 @@ function CheckoutPage() {
 
   const subtotal = cartSubtotal(items);
   const delivery = cartDeliveryCharge(items);
+  const checkoutTrackedRef = useRef(false);
+
+  // Track checkout_start once when customer opens checkout with items
+  useEffect(() => {
+    if (items.length > 0 && !checkoutTrackedRef.current) {
+      checkoutTrackedRef.current = true;
+      const totalQty = items.reduce((s, i) => s + i.quantity, 0);
+      void trackEvent("checkout_start", {
+        metadata: { itemCount: totalQty, total: subtotal + delivery },
+      });
+      trackInitiateCheckout(subtotal + delivery, totalQty, "BDT");
+    }
+  }, [items.length, subtotal, delivery]);
 
   function update(key: keyof typeof form, value: string) {
     const sanitizedValue = (key === "phone" || key === "altPhone") ? formatBDPhone(value) : value;

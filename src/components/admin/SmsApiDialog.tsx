@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeSmsApi } from "@/lib/smsApiClient";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -109,9 +110,7 @@ export function SmsApiDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     setCheckingBalance(true);
     setBalance(null);
     try {
-      const { data, error } = await supabase.functions.invoke("sms-api", {
-        body: { action: "check_balance" },
-      });
+      const { data, error } = await invokeSmsApi({ action: "check_balance" });
       if (error) {
         toast.error(error.message || t("ব্যালেন্স চেক ব্যর্থ", "Balance check failed"));
         setBalance({ error: error.message || "Balance check failed" });
@@ -134,9 +133,7 @@ export function SmsApiDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     setSendingTest(true);
     setTestResult(null);
     try {
-      const { data, error } = await supabase.functions.invoke("sms-api", {
-        body: { action: "send_sms", number: testNumber, message: testMessage },
-      });
+      const { data, error } = await invokeSmsApi({ action: "send_sms", number: testNumber, message: testMessage });
       if (error) throw error;
       setTestResult(data?.result);
       if (data?.success) {

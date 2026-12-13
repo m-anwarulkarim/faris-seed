@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeSmsApi } from "@/lib/smsApiClient";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -101,9 +102,7 @@ export default function SmsLogs() {
   const { data: balanceData, isLoading: balanceLoading, refetch: refetchBalance } = useQuery({
     queryKey: ["sms-balance"],
     queryFn: async () => {
-      const { data, error } = await supabase.functions.invoke("sms-api", {
-        body: { action: "check_balance" },
-      });
+      const { data, error } = await invokeSmsApi({ action: "check_balance" });
       if (error) throw error;
       return data?.balance || null;
     },

@@ -528,12 +528,193 @@ ${items}
   });
 }
 
+function sanitizeSmsText(value: unknown): string {
+  return String(value || "")
+    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function capSmsLength(text: string): string {
+  const isUnicode = /[^\x00-\x7F]/.test(text);
+  const limit = isUnicode ? 134 : 320;
+  if (text.length <= limit) return text;
+  return text.slice(0, limit - 1).trimEnd() + "…";
+}
+
+function normalizeBdSmsPhone(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("88") && digits.length === 13) digits = digits.slice(2);
+  if (digits.length !== 11 || !/^01[3-9]\d{8}$/.test(digits)) return null;
+  return digits;
+}
+
+async function handleSmsApi(req: Request, env: Env): Promise<Response> {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders(req) });
+  }
+  if (req.method !== "POST") {
+    return jsonResponse(req, { error: "Method not allowed" }, 405);
+  }
+
+  const isAdmin = await verifyAdminAuth(req, env);
+  if (!isAdmin) {
+    return jsonResponse(req, { success: false, error: "Unauthorized: admin session required" }, 401);
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return jsonResponse(req, { success: false, error: "Invalid JSON body" }, 400);
+  }
+
+  const supabaseUrl = env.SUPABASE_URL || env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL;
+  const serviceKey = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!serviceKey) {
+    return jsonResponse(req, { success: false, error: "Server missing SUPABASE_SECRET_KEY" }, 500);
+  }
+
+  const sbHeaders: Record<string, string> = {
+    apikey: serviceKey,
+    "Content-Type": "application/json",
+  };
+  if (!serviceKey.startsWith("sb_")) {
+    sbHeaders.Authorization = `Bearer ${serviceKey}`;
+  }
+
+  const loadEcomahKey = async (): Promise<string | null> => {
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/app_settings?key=in.(ecomah_api_key,sms_api_key)&select=key,value`,
+      { headers: sbHeaders }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ key: string; value: string }>;
+    return (
+      rows.find((r) => r.key === "ecomah_api_key")?.value ||
+      rows.find((r) => r.key === "sms_api_key")?.value ||
+      null
+    );
+  };
+
+  const action = String(body?.action || "");
+
+  if (action === "check_balance") {
+    const ecomahKey = await loadEcomahKey();
+    if (!ecomahKey) {
+      return jsonResponse(req, { success: false, error: "E-COMAH API key not configured" }, 200);
+    }
+
+    let balanceData: any = null;
+    let ok = false;
+
+    try {
+      const res = await fetch("https://api.ecomah.com/manage-external-api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-api-key": ecomahKey },
+        body: JSON.stringify({ action: "check_balance", api_key: ecomahKey }),
+      });
+      const text = await res.text();
+      try {
+        balanceData = JSON.parse(text);
+      } catch {
+        balanceData = { raw: text };
+      }
+      ok = res.ok && balanceData && !balanceData.raw && !balanceData.error && balanceData.success !== false;
+    } catch {
+      /* fallback below */
+    }
+
+    if (!ok) {
+      try {
+        const res2 = await fetch("https://api.ecomah.com/sms-api", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-api-key": ecomahKey },
+          body: JSON.stringify({ action: "check_balance", api_key: ecomahKey }),
+        });
+        const text2 = await res2.text();
+        let balanceData2: any;
+        try {
+          balanceData2 = JSON.parse(text2);
+        } catch {
+          balanceData2 = { raw: text2 };
+        }
+        if (res2.ok && balanceData2 && !balanceData2.raw && balanceData2.success !== false) {
+          balanceData = balanceData2;
+        }
+      } catch {
+        /* return primary balanceData */
+      }
+    }
+
+    return jsonResponse(req, { success: true, balance: balanceData }, 200);
+  }
+
+  if (action === "send_sms") {
+    const ecomahKey = await loadEcomahKey();
+    if (!ecomahKey) {
+      return jsonResponse(req, { success: false, error: "SMS API not configured" }, 400);
+    }
+
+    const validPhone = normalizeBdSmsPhone(body?.number);
+    if (!validPhone) {
+      return jsonResponse(req, { success: false, error: "অবৈধ ফোন নম্বর। সঠিক BD নম্বর দিন (01XXXXXXXXX)।" }, 200);
+    }
+
+    const safeMessage = capSmsLength(sanitizeSmsText(body?.message));
+    if (!safeMessage) {
+      return jsonResponse(req, { success: false, error: "মেসেজ খালি।" }, 200);
+    }
+
+    const res = await fetch("https://api.ecomah.com/sms-api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": ecomahKey },
+      body: JSON.stringify({ action: "send_sms", number: validPhone, message: safeMessage }),
+    });
+    const text = await res.text();
+    let smsResult: any;
+    try {
+      smsResult = JSON.parse(text);
+    } catch {
+      smsResult = { raw: text };
+    }
+    const isSuccess = res.ok && smsResult?.success === true;
+
+    // Best-effort log into sms_logs table if it exists
+    try {
+      await fetch(`${supabaseUrl}/rest/v1/sms_logs`, {
+        method: "POST",
+        headers: sbHeaders,
+        body: JSON.stringify({
+          phone: validPhone,
+          message: safeMessage,
+          reason: body?.reason || "manual",
+          result: typeof smsResult === "object" && smsResult !== null ? smsResult : { raw: smsResult },
+          status: isSuccess ? "sent" : "failed",
+          sent_by_admin: body?.sent_by_admin || null,
+        }),
+      });
+    } catch {
+      /* non-fatal if sms_logs table does not exist */
+    }
+
+    return jsonResponse(req, { success: isSuccess, result: smsResult?.result || smsResult }, 200);
+  }
+
+  return jsonResponse(req, { success: false, error: "Unknown action" }, 400);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/api/meta-capi") {
       return handleMetaCapi(request, env);
+    }
+
+    if (url.pathname === "/api/sms-api") {
+      return handleSmsApi(request, env);
     }
 
     if (url.pathname === "/facebook-catalog.xml") {

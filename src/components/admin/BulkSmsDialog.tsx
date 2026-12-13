@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { supabase } from "@/integrations/supabase/client";
+import { invokeSmsApi } from "@/lib/smsApiClient";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -30,8 +30,8 @@ export function BulkSmsDialog({ open, onOpenChange, phones, filterLabel }: Props
     let sent = 0, failed = 0;
     for (const phone of phones) {
       try {
-        const { data, error } = await supabase.functions.invoke("sms-api", {
-          body: { action: "send_sms", number: phone, message: message.trim(), reason: "bulk_sms" },
+        const { data, error } = await invokeSmsApi({
+          action: "send_sms", number: phone, message: message.trim(), reason: "bulk_sms",
         });
         if (error || !data?.success) { failed++; } else { sent++; }
       } catch { failed++; }

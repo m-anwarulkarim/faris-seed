@@ -4,6 +4,7 @@ import { parseAddressLocally, englishToBanglaDistrict } from "@/lib/localAddress
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeSmsApi } from "@/lib/smsApiClient";
 import { getDeliveryCharge } from "@/lib/delivery";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useOrderEditLock } from "@/hooks/useOrderEditLock";
@@ -1508,7 +1509,7 @@ export default function OrderEdit() {
                               <Button size="sm" className="h-7 text-xs gap-1" disabled={!altSmsText.trim() || sendingAltSms} onClick={async () => {
                                 setSendingAltSms(true);
                                 try {
-                                   const { data, error } = await supabase.functions.invoke("sms-api", { body: { action: "send_sms", number: altPhone, message: altSmsText, reason: "manual" } });
+                                   const { data, error } = await invokeSmsApi({ action: "send_sms", number: altPhone, message: altSmsText, reason: "manual" });
                                    if (error) throw error;
                                    if (!data?.success) throw new Error(data?.result?.msg || "SMS পাঠাতে ব্যর্থ");
                                   toast.success(t("এসএমএস পাঠানো হয়েছে", "SMS sent"));
@@ -1543,8 +1544,8 @@ export default function OrderEdit() {
                           onClick={async () => {
                             setSendingSms(true);
                             try {
-                              const { data, error } = await supabase.functions.invoke("sms-api", {
-                                body: { action: "send_sms", number: phone, message: smsText, reason: "manual" },
+                              const { data, error } = await invokeSmsApi({
+                                action: "send_sms", number: phone, message: smsText, reason: "manual",
                               });
                               if (error) throw error;
                               if (!data?.success) throw new Error(data?.result?.msg || "SMS পাঠাতে ব্যর্থ");

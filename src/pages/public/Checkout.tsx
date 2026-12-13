@@ -42,10 +42,11 @@ function CheckoutPage() {
     if (items.length > 0 && !checkoutTrackedRef.current) {
       checkoutTrackedRef.current = true;
       const totalQty = items.reduce((s, i) => s + i.quantity, 0);
+      const contentIds = items.map((i) => (i.sku || i.id || i.slug || "").split("::")[0]).filter(Boolean);
       void trackEvent("checkout_start", {
         metadata: { itemCount: totalQty, total: subtotal + delivery },
       });
-      trackInitiateCheckout(subtotal + delivery, totalQty, "BDT");
+      trackInitiateCheckout(subtotal + delivery, totalQty, "BDT", contentIds);
     }
   }, [items.length, subtotal, delivery]);
 
@@ -99,6 +100,7 @@ function CheckoutPage() {
         deliveryCharge: delivery,
         items: items.map((item) => ({
           productId: (item.id || item.slug || "").split("::")[0],
+          catalogId: (item.sku || item.id || item.slug || "").split("::")[0],
           productName: item.name,
           productImage: item.image || null,
           quantity: item.quantity,

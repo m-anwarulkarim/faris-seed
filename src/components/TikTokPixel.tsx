@@ -37,7 +37,10 @@ export function ttFire(
 export default function TikTokPixel() {
   const location = useLocation();
   const prevPath = useRef<string>("");
-  const isAdmin = location.pathname.startsWith("/e");
+  const isAdmin =
+    location.pathname.startsWith("/admin") ||
+    location.pathname.startsWith("/e") ||
+    location.pathname === "/ecomah";
   const [pixelId, setPixelId] = useState<string | null>(null);
 
   // Fetch pixel ID from app_settings

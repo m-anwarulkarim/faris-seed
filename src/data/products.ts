@@ -5,6 +5,7 @@ export type ProductTag = "bestseller" | "new" | "limited" | null;
 
 export interface Product {
   id?: string;
+  sku?: string;
   slug: string;
   name: string;
   nameEn: string;
@@ -20,6 +21,8 @@ export interface Product {
 
 export const products: Product[] = [
   {
+    id: "f111f49a-9201-4f8a-a85f-10f4f09d442c",
+    sku: "122",
     slug: "multicolor-zinnia-flower-seeds",
     name: "মাল্টি কালার জিনিয়া ফুলের বীজ",
     nameEn: "Multicolor Zinnia Flower Seeds",
@@ -32,6 +35,8 @@ export const products: Product[] = [
     tag: "bestseller",
   },
   {
+    id: "4aeea559-e69f-4b42-ae37-01c0acb1948a",
+    sku: "SKU-MUO3S34L",
     slug: "mixed-color-portulaca-seeds",
     name: "মিক্স কালার পর্তুলিকা বা টাইম ফুলের বীজ",
     nameEn: "Mixed Color Portulaca / Time Flower Seeds",

@@ -21,6 +21,8 @@ export interface CustomerInvoice {
   delivery_charge?: number | null;
   discount?: number | null;
   total_amount: number;
+  catalog_ids?: string[];
+  num_items?: number;
   items: InvoiceLine[];
 }
 

@@ -59,7 +59,7 @@ export default function FacebookCatalog() {
 
     const rows = products.map((p) => {
       const price = Number(p.offer_price || p.regular_price || 0);
-      const link = `${SITE_URL}/products/${p.slug || p.id}`;
+      const link = `${SITE_URL}/product/${p.slug || p.id}`;
       const image = p.product_image?.startsWith("http")
         ? p.product_image
         : `${SITE_URL}${p.product_image || ""}`;

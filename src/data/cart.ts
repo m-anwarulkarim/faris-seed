@@ -4,6 +4,7 @@ import { trackAddToCart } from "@/components/TrackingScripts";
 
 export interface CartItem {
   id?: string;
+  sku?: string;
   slug: string;
   name: string;
   price: number;
@@ -67,12 +68,13 @@ export function addToCart(item: Omit<CartItem, "quantity">, quantity = 1) {
   );
   if (isBrowser()) {
     const prodId = (item.id || item.slug || "").split("::")[0];
+    const catalogId = (item.sku || item.id || item.slug || "").split("::")[0];
     void trackEvent("add_to_cart", {
       productId: prodId,
       productName: item.name,
       metadata: { price: item.price, quantity },
     });
-    trackAddToCart(prodId, item.price * quantity, "BDT");
+    trackAddToCart(catalogId, item.price * quantity, "BDT");
   }
 }
 

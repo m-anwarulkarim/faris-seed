@@ -570,17 +570,24 @@ export default function ApiManagement() {
     },
   });
 
-  const { data: pixelStatus } = useQuery({
+  const { data: pixelInfo } = useQuery({
     queryKey: ["pixel-status"],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("app_settings")
         .select("key")
-        .in("key", ["meta_pixel_id"]);
+        .in("key", ["meta_pixel_id", "meta_capi_token"]);
       if (error) throw error;
-      return data && data.length > 0 ? "active" : "inactive";
+      const keys = new Set((data || []).map((r) => r.key));
+      return {
+        hasPixel: keys.has("meta_pixel_id"),
+        hasCapi: keys.has("meta_capi_token"),
+      };
     },
   });
+  const pixelStatus: "active" | "inactive" | undefined = pixelInfo
+    ? (pixelInfo.hasPixel ? "active" : "inactive")
+    : undefined;
 
   const { data: gtmStatus } = useQuery({
     queryKey: ["gtm-status"],
@@ -652,8 +659,14 @@ export default function ApiManagement() {
         <ApiCard
           icon={BarChart3}
           title={t("Meta Pixel ও Conversions API", "Meta Pixel & Conversions API")}
-          description={t("ফেসবুক পিক্সেল ও সার্ভার-সাইড ট্র্যাকিং", "Facebook Pixel & server-side tracking")}
-          status={pixelStatus as "active" | "inactive" | undefined}
+          description={
+            pixelInfo?.hasPixel
+              ? (pixelInfo.hasCapi
+                  ? t("Pixel ও Server CAPI উভয়ই সক্রিয়", "Pixel & Server CAPI both configured")
+                  : t("Pixel সক্রিয় — CAPI Token সেট করুন", "Pixel active — add CAPI Token"))
+              : t("ফেসবুক পিক্সেল ও সার্ভার-সাইড ট্র্যাকিং", "Facebook Pixel & server-side tracking")
+          }
+          status={pixelStatus}
           onClick={() => setPixelOpen(true)}
         />
         <ApiCard

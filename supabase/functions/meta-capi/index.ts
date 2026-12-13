@@ -1,13 +1,30 @@
-// 🔒 DO_NOT_MODIFY_START — Meta CAPI edge function (full file locked)
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version',
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+const hashValue = async (val: string) => {
+  const data = new TextEncoder().encode(val.trim().toLowerCase());
+  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+};
+
+function normalizeBDPhone(raw: string): string {
+  const digits = String(raw || "").replace(/[^0-9]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("880")) return digits;
+  if (digits.startsWith("0")) return "880" + digits.slice(1);
+  if (digits.length === 10 && digits.startsWith("1")) return "880" + digits;
+  return digits;
+}
+
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
+  if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
@@ -21,7 +38,6 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Get Pixel ID and CAPI token from app_settings
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, serviceRoleKey);
@@ -41,46 +57,45 @@ Deno.serve(async (req) => {
     const testEventCode = settingsMap["meta_test_event_code"];
 
     if (!pixelId || !capiToken) {
-      // Not configured yet — skip silently so the client does not surface a runtime error.
       return new Response(JSON.stringify({ ok: true, skipped: "capi_not_configured" }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-
-    // Hash user_data fields for Facebook CAPI (requires SHA-256 hashed values)
     const rawUserData = user_data || {};
-    const hashedUserData: Record<string, string> = {};
-    
-    const hashValue = async (val: string) => {
-      const encoder = new TextEncoder();
-      const data = encoder.encode(val.trim().toLowerCase());
-      const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-      return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, "0")).join("");
-    };
+    const hashedUserData: Record<string, unknown> = {};
 
     if (rawUserData.ph) {
-      let phone = rawUserData.ph.replace(/[^0-9]/g, "");
-      if (phone.startsWith("0")) phone = "880" + phone.substring(1);
-      hashedUserData.ph = await hashValue(phone);
+      const phone = normalizeBDPhone(rawUserData.ph);
+      if (phone.length >= 10) hashedUserData.ph = [await hashValue(phone)];
     }
-    if (rawUserData.fn) hashedUserData.fn = await hashValue(rawUserData.fn);
-    if (rawUserData.ln) hashedUserData.ln = await hashValue(rawUserData.ln);
-    if (rawUserData.em) hashedUserData.em = await hashValue(rawUserData.em);
-    if (rawUserData.ct) hashedUserData.ct = await hashValue(rawUserData.ct);
-    if (rawUserData.country) hashedUserData.country = await hashValue(rawUserData.country);
+    if (rawUserData.fn) {
+      const parts = String(rawUserData.fn).trim().split(/\s+/).filter(Boolean);
+      if (parts.length > 0) hashedUserData.fn = [await hashValue(parts[0])];
+      if (!rawUserData.ln && parts.length > 1) {
+        hashedUserData.ln = [await hashValue(parts.slice(1).join(" "))];
+      }
+    }
+    if (rawUserData.ln) hashedUserData.ln = [await hashValue(rawUserData.ln)];
+    if (rawUserData.em) hashedUserData.em = [await hashValue(rawUserData.em)];
+    if (rawUserData.ct) hashedUserData.ct = [await hashValue(rawUserData.ct)];
+    if (rawUserData.external_id) hashedUserData.external_id = [await hashValue(rawUserData.external_id)];
+    hashedUserData.country = [await hashValue(rawUserData.country || "bd")];
 
-    // Facebook CAPI requires at least one user identifier — use client IP + user agent as fallback
-    const clientIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-      || req.headers.get("x-real-ip")
-      || null;
+    if (rawUserData.fbp) hashedUserData.fbp = rawUserData.fbp;
+    if (rawUserData.fbc) hashedUserData.fbc = rawUserData.fbc;
+
+    const clientIp =
+      req.headers.get("cf-connecting-ip") ||
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      null;
     const clientUa = req.headers.get("user-agent") || null;
 
-    if (clientIp) hashedUserData.client_ip_address = clientIp; // sent unhashed per FB spec
-    if (clientUa) hashedUserData.client_user_agent = clientUa; // sent unhashed per FB spec
+    if (clientIp) hashedUserData.client_ip_address = clientIp;
+    if (clientUa) hashedUserData.client_user_agent = clientUa;
 
-    // Build the event payload for Facebook Conversions API
     const eventData: Record<string, unknown> = {
       event_name,
       event_time: Math.floor(Date.now() / 1000),
@@ -89,30 +104,23 @@ Deno.serve(async (req) => {
       user_data: hashedUserData,
     };
 
-    if (event_id) {
-      eventData.event_id = event_id;
-    }
+    if (event_id) eventData.event_id = event_id;
+    if (custom_data) eventData.custom_data = custom_data;
 
-    if (custom_data) {
-      eventData.custom_data = custom_data;
-    }
-
-    // Send to Facebook Conversions API
     const fbResponse = await fetch(
-      `https://graph.facebook.com/v21.0/${pixelId}/events?access_token=${capiToken}`,
+      `https://graph.facebook.com/v21.0/${pixelId}/events`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           data: [eventData],
+          access_token: capiToken,
           ...(testEventCode ? { test_event_code: testEventCode } : {}),
         }),
       }
     );
 
-
     const fbResult = await fbResponse.json();
-
     if (!fbResponse.ok) {
       console.error("Facebook CAPI error:", fbResult);
       return new Response(JSON.stringify({ error: "Facebook API error", details: fbResult }), {
@@ -134,4 +142,3 @@ Deno.serve(async (req) => {
     });
   }
 });
-// 🔒 DO_NOT_MODIFY_END

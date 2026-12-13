@@ -361,10 +361,11 @@ function ProductLandingPage() {
 
   const location = useLocation();
 
+  const catalogId = product ? (product.sku || product.id || product.slug) : "";
   useEffect(() => {
-    if (!product?.slug) return;
-    trackViewContent(product.slug, product.name, product.price);
-  }, [product?.slug, product?.name, product?.price]);
+    if (!product?.slug || !catalogId) return;
+    trackViewContent(catalogId, product.name, product.price);
+  }, [catalogId, product?.slug, product?.name, product?.price]);
 
   useEffect(() => {
     if (location.hash === "#order") {

@@ -1,11 +1,11 @@
 // Meta Pixel + CAPI helpers for events NOT already in TrackingScripts.tsx.
 // (PageView / AddToCart / InitiateCheckout / Purchase live in TrackingScripts.tsx)
-import { supabase } from "@/integrations/supabase/client";
 import { getActivePixelId, isDuplicateEvent, dlPush as sharedDlPush, fbqTrackSingle } from "@/components/TrackingScripts";
 import { ttFire } from "@/components/TikTokPixel";
 import { trackEvent } from "@/hooks/useAnalyticsTracker";
+import { sendMetaCapiEvent, type MetaCapiUserData } from "@/lib/metaCapiClient";
 
-type UserData = { ph?: string; em?: string; fn?: string; ln?: string };
+type UserData = MetaCapiUserData;
 
 function fireFbq(event: string, eventId: string, customData: Record<string, unknown>, attempt = 0) {
   if (typeof window === "undefined") return;
@@ -28,17 +28,12 @@ function fireCapi(
   customData: Record<string, unknown>,
   userData: UserData = {}
 ) {
-  supabase.functions
-    .invoke("meta-capi", {
-      body: {
-        event_name: event,
-        event_id: eventId,
-        event_source_url: typeof window !== "undefined" ? window.location.href : "",
-        custom_data: customData,
-        user_data: userData,
-      },
-    })
-    .catch((err) => console.warn(`CAPI ${event} failed:`, err));
+  void sendMetaCapiEvent({
+    event_name: event,
+    event_id: eventId,
+    custom_data: customData,
+    user_data: userData,
+  });
 }
 
 const dlPush = sharedDlPush;

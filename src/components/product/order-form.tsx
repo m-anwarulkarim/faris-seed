@@ -69,12 +69,13 @@ export function OrderForm({
     setForm((f) => ({ ...f, [key]: sanitizedValue }));
     if (!checkoutStartedRef.current && sanitizedValue.trim().length > 0) {
       checkoutStartedRef.current = true;
+      const catalogId = product.sku || product.id || product.slug;
       void trackEvent("checkout_start", {
         productId: product.id || product.slug,
         productName: product.name,
         metadata: { quantity, total },
       });
-      trackInitiateCheckout(total, quantity, "BDT");
+      trackInitiateCheckout(total, quantity, "BDT", catalogId ? [catalogId] : undefined);
     }
   }
 
@@ -96,6 +97,7 @@ export function OrderForm({
         items: [
           {
             productId: product.id || product.slug,
+            catalogId: product.sku || product.id || product.slug,
             productName: product.name,
             productImage: product.image || null,
             quantity,

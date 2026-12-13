@@ -5,6 +5,7 @@ import { clearIncompleteOrder } from "@/lib/incompleteOrders";
 
 export interface PlaceOrderItem {
   productId?: string;
+  catalogId?: string;
   productName: string;
   productImage?: string | null;
   quantity: number;
@@ -184,6 +185,10 @@ export async function placeOrder(input: PlaceOrderInput) {
         product_ids: input.items
           .map((i) => (i.productId ? productUuidMap[i.productId] || i.productId : null))
           .filter(Boolean),
+        catalog_ids: input.items
+          .map((i) => i.catalogId || (i.productId ? productUuidMap[i.productId] || i.productId : null))
+          .filter(Boolean),
+        num_items: input.items.reduce((s, i) => s + (i.quantity || 1), 0),
         items: input.items.map((i) => ({
           product_id: i.productId ? productUuidMap[i.productId] || i.productId : undefined,
           product_name: i.productName,

@@ -200,6 +200,7 @@ const App = () => {
                     <Route path="/checkout" element={<PublicCheckout />} />
                     <Route path="/thank-you" element={<PublicThankYou />} />
                     <Route path="/product/:slug" element={<PublicProduct />} />
+                    <Route path="/products/:slug" element={<PublicProduct />} />
                     <Route path="/auth" element={<PublicAuth />} />
                     <Route path="/login" element={<Navigate to="/auth" replace />} />
                     <Route path="/account" element={<PublicAccount />} />

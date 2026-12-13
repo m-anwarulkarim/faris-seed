@@ -39,7 +39,7 @@ async function run() {
 
   const rows = products.map((p) => {
     const price = Number(p.offer_price || p.regular_price || 0);
-    const link = `${SITE}/products/${p.slug || p.id}`;
+    const link = `${SITE}/product/${p.slug || p.id}`;
     const image = p.product_image?.startsWith('http')
       ? p.product_image
       : `${SITE}${p.product_image || ''}`;

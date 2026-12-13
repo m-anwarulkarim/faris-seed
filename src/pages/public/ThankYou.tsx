@@ -27,6 +27,8 @@ function ThankYouPage() {
         "BDT",
         parsed.phone ?? undefined,
         parsed.customer_name ?? undefined,
+        parsed.catalog_ids,
+        parsed.num_items ?? parsed.items?.reduce((s, it) => s + (it.quantity || 1), 0),
       );
     } catch (e) {
       console.error("Failed to read last order", e);

@@ -152,6 +152,8 @@ export function fromDbRow(p: any): ProductRecord {
   const images = rawGallery.length > 0 ? rawGallery : [p.product_image].filter(Boolean);
 
   return {
+    id: p.id,
+    sku: p.sku || undefined,
     slug: p.slug || p.id,
     name: p.name,
     nameEn: p.name,

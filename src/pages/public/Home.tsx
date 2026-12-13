@@ -235,6 +235,8 @@ function HomePage() {
                         disabled={!p.inStock}
                         onClick={() => {
                           addToCart({
+                            id: p.id,
+                            sku: p.sku,
                             slug: p.slug,
                             name: p.name,
                             price: p.price,

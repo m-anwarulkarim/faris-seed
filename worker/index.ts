@@ -229,84 +229,68 @@ async function handleMetaCapi(req: Request, env: Env): Promise<Response> {
 
   // Test / Verify mode triggered from Admin Panel TrackingDialog
   if (mode === "test") {
-    // 1. Verify Pixel ID & Token via Graph API
-    const verifyRes = await fetch(
-      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}?fields=id,name,is_unavailable&access_token=${encodeURIComponent(capiToken)}`
+    const overrideTestCode = typeof body?.test_event_code === "string" ? body.test_event_code.trim() : "";
+    const customTestCode = overrideTestCode || settings.testEventCode;
+    // Standard Events Manager CAPI tokens only have POST /{pixel_id}/events permission (not GET /{pixel_id}).
+    // Always use a test_event_code so verification never pollutes production analytics.
+    const effectiveTestCode = customTestCode || "TEST_VERIFY_ONLY";
+
+    const clientIp =
+      req.headers.get("cf-connecting-ip") ||
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      undefined;
+    const clientUa = req.headers.get("user-agent") || "Mozilla/5.0";
+
+    const evPayload = {
+      data: [
+        {
+          event_name: "PageView",
+          event_time: Math.floor(Date.now() / 1000),
+          event_id: `admin_test_${Date.now()}`,
+          action_source: "website",
+          event_source_url: body?.event_source_url || `${SITE}/`,
+          user_data: {
+            ...(clientIp ? { client_ip_address: clientIp } : {}),
+            client_user_agent: clientUa,
+            country: [await sha256Hex("bd")],
+          },
+        },
+      ],
+      test_event_code: effectiveTestCode,
+      access_token: capiToken,
+    };
+
+    const sendRes = await fetch(
+      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(evPayload),
+      }
     );
-    const verifyJson = (await verifyRes.json()) as any;
-    if (!verifyRes.ok || verifyJson?.error) {
+    const testEventResult = (await sendRes.json()) as any;
+    if (!sendRes.ok || testEventResult?.error) {
       return jsonResponse(
         req,
         {
           ok: false,
-          stage: "token_verification",
-          error: verifyJson?.error?.message || "Meta Graph API verification failed",
-          details: verifyJson?.error || verifyJson,
+          stage: "send_test_event",
+          error: testEventResult?.error?.message || "Meta CAPI verification failed",
+          details: testEventResult?.error || testEventResult,
         },
         400
       );
     }
 
-    const overrideTestCode = typeof body?.test_event_code === "string" ? body.test_event_code.trim() : "";
-    const testCode = overrideTestCode || settings.testEventCode;
-
-    // 2. If test_event_code is present, also send a real test PageView event so admin sees it in Events Manager
-    let testEventResult: any = null;
-    if (testCode) {
-      const clientIp = req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || undefined;
-      const clientUa = req.headers.get("user-agent") || undefined;
-      const evPayload = {
-        data: [
-          {
-            event_name: "PageView",
-            event_time: Math.floor(Date.now() / 1000),
-            event_id: `admin_test_${Date.now()}`,
-            action_source: "website",
-            event_source_url: body?.event_source_url || `${SITE}/`,
-            user_data: {
-              ...(clientIp ? { client_ip_address: clientIp } : {}),
-              ...(clientUa ? { client_user_agent: clientUa } : {}),
-              country: [await sha256Hex("bd")],
-            },
-          },
-        ],
-        test_event_code: testCode,
-        access_token: capiToken,
-      };
-
-      const sendRes = await fetch(
-        `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(evPayload),
-        }
-      );
-      testEventResult = await sendRes.json();
-      if (!sendRes.ok || testEventResult?.error) {
-        return jsonResponse(
-          req,
-          {
-            ok: false,
-            stage: "send_test_event",
-            pixel: verifyJson,
-            error: testEventResult?.error?.message || "Failed to send test event",
-            details: testEventResult?.error || testEventResult,
-          },
-          400
-        );
-      }
-    }
-
     return jsonResponse(req, {
       ok: true,
       pixel: {
-        id: verifyJson.id,
-        name: verifyJson.name || null,
-        is_unavailable: Boolean(verifyJson.is_unavailable),
+        id: pixelId,
+        name: null,
+        is_unavailable: false,
       },
-      test_event_sent: Boolean(testCode),
-      test_event_code_used: testCode || null,
+      test_event_sent: Boolean(customTestCode),
+      test_event_code_used: customTestCode || null,
       result: testEventResult,
     });
   }

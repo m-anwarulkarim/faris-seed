@@ -53,7 +53,7 @@ const heroSlides = [
     title: "মাল্টি কালার জিনিয়া ফুলের বীজ",
     subtitle: "ছাদ ও বাগান ভরিয়ে তুলুন নয়নজুড়ানো বাহারি রঙের জিনিয়া ফুলে। ৯৫%+ অংকুরোদগম গ্যারান্টি।",
     cta: "এখনই অর্ডার করুন",
-    link: "/product/multicolor-zinnia-flower-seeds",
+    link: "/product/multi-color-zinnia-seeds",
   },
   {
     id: 2,
@@ -61,7 +61,7 @@ const heroSlides = [
     title: "নয়নজুড়ানো জিনিয়া ফুলের সম্ভার",
     subtitle: "প্রতিটি প্যাক ল্যাব-টেস্টেড ও ১০০% জার্মিনেশন গ্যারান্টি যুক্ত প্রিমিয়াম ফয়েল প্যাক।",
     cta: "অর্ডার করুন",
-    link: "/product/multicolor-zinnia-flower-seeds",
+    link: "/product/multi-color-zinnia-seeds",
   },
   {
     id: 3,
@@ -69,7 +69,7 @@ const heroSlides = [
     title: "সারা দেশে ক্যাশ অন ডেলিভারি",
     subtitle: "ঘরে বসেই পণ্য হাতে পেয়ে মূল্য পরিশোধ করুন। মাত্র ৫০ টাকা ডেলিভারি চার্জ।",
     cta: "পণ্য দেখুন",
-    link: "/product/multicolor-zinnia-flower-seeds",
+    link: "/product/multi-color-zinnia-seeds",
   },
 ];
 
@@ -129,7 +129,7 @@ function HomePage() {
                             asChild
                             className="h-12 px-8 text-base shadow-accent"
                           >
-                            <a href={slide.link}>{slide.cta}</a>
+                            <Link to={slide.link}>{slide.cta}</Link>
                           </Button>
                           <Button 
                             variant="outline" 

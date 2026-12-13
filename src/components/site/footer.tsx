@@ -2,10 +2,11 @@ import { Link } from "react-router-dom";
 import { Facebook, Instagram, Mail, MapPin, Phone, Youtube } from "lucide-react";
 const logoAsset = { url: "/favicon.png" };
 
-import { products } from "@/data/products";
+import { useCatalog } from "@/data/product-store";
 
 export function Footer() {
   const year = new Date().getFullYear();
+  const catalog = useCatalog().filter((p) => p.active);
 
   return (
     <footer className="bg-primary-deep text-primary-foreground">
@@ -46,8 +47,8 @@ export function Footer() {
             <h3 className="font-display text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground/60">
               জনপ্রিয় বীজ
             </h3>
-            {products.slice(0, 4).map((p) => (
-              <Link to={`/product/${p.slug}`}                key={p.slug}
+            {catalog.slice(0, 6).map((p) => (
+              <Link to={`/product/${p.slug}`} key={p.slug}
                 className="text-sm text-primary-foreground/80 hover:text-accent"
               >
                 {p.name}
@@ -76,13 +77,15 @@ export function Footer() {
             </p>
             <div className="mt-2 flex items-center gap-2">
               {[
-                { Icon: Facebook, label: "Facebook" },
-                { Icon: Instagram, label: "Instagram" },
-                { Icon: Youtube, label: "YouTube" },
-              ].map(({ Icon, label }) => (
+                { Icon: Facebook, label: "Facebook", href: "https://www.facebook.com/farisshop" },
+                { Icon: Instagram, label: "Instagram", href: "https://instagram.com" },
+                { Icon: Youtube, label: "YouTube", href: "https://youtube.com" },
+              ].map(({ Icon, label, href }) => (
                 <a
                   key={label}
-                  href="#"
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   aria-label={label}
                   className="grid size-9 place-items-center rounded-xl bg-primary-foreground/10 text-primary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >

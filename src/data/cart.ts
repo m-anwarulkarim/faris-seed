@@ -96,6 +96,7 @@ export function clearCart() {
 
 /** Delivery is ৳50 for a single packet, free for 2 or more. */
 export function cartDeliveryCharge(items: CartItem[]) {
+  if (items.length === 0) return 0;
   return cartQuantity(items) > 1 ? 0 : 50;
 }
 

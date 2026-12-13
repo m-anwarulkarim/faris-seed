@@ -215,6 +215,11 @@ export function useCatalog(): ProductRecord[] {
   return list;
 }
 
+const LEGACY_SLUG_ALIASES: Record<string, string> = {
+  "multicolor-zinnia-flower-seeds": "multi-color-zinnia-seeds",
+};
+
 export function useCatalogProduct(slug: string): ProductRecord | undefined {
-  return useCatalog().find((p) => p.slug === slug);
+  const normalized = LEGACY_SLUG_ALIASES[slug] || slug;
+  return useCatalog().find((p) => p.slug === normalized || p.slug === slug);
 }

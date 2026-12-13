@@ -23,7 +23,7 @@ export const products: Product[] = [
   {
     id: "f111f49a-9201-4f8a-a85f-10f4f09d442c",
     sku: "122",
-    slug: "multicolor-zinnia-flower-seeds",
+    slug: "multi-color-zinnia-seeds",
     name: "মাল্টি কালার জিনিয়া ফুলের বীজ",
     nameEn: "Multicolor Zinnia Flower Seeds",
     tagline: "অফুরন্ত প্রিমিয়াম রঙ, ৯৫%+ অংকুরোদগম গ্যারান্টি, ছাদ বাগান ও টবের জন্য সেরা",

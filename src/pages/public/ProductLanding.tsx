@@ -30,6 +30,8 @@ import { useCatalogProduct } from "@/data/product-store";
 import { useLandingPage, type SectionKey } from "@/data/landing-store";
 import { bn } from "@/lib/format";
 import { trackViewContent } from "@/lib/metaEvents";
+import { trackAddToCart } from "@/components/TrackingScripts";
+import { trackEvent } from "@/hooks/useAnalyticsTracker";
 import { supabase } from "@/integrations/supabase/client";
 import type { PackOptionRow } from "@/lib/pack-offers";
 
@@ -379,8 +381,18 @@ function ProductLandingPage() {
     }
   }, [location.hash, product?.slug]);
 
+  const landingAtcTrackedRef = useRef<string | null>(null);
   const scrollToOrder = (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
+    if (product && catalogId && landingAtcTrackedRef.current !== catalogId) {
+      landingAtcTrackedRef.current = catalogId;
+      void trackEvent("add_to_cart", {
+        productId: product.id || product.slug,
+        productName: product.name,
+        metadata: { price: product.price, quantity: 1, source: "landing_cta" },
+      });
+      trackAddToCart(catalogId, product.price, "BDT");
+    }
     const el = document.getElementById("order");
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });

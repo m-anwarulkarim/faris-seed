@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Check, Loader2, ShieldCheck } from "lucide-react";
+import { Check, Loader2, ShieldCheck, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 
@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { placeOrder } from "@/lib/placeOrder";
 import { saveIncompleteOrder } from "@/lib/incompleteOrders";
+import { addToCart } from "@/data/cart";
 import { trackEvent } from "@/hooks/useAnalyticsTracker";
 import { trackInitiateCheckout } from "@/components/TrackingScripts";
 import type { Product } from "@/data/products";
@@ -277,6 +278,30 @@ export function OrderForm({
           >
             {submitting ? <Loader2 className="animate-spin" /> : null}
             অর্ডার কনফার্ম করুন
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="w-full gap-2 text-sm font-semibold"
+            onClick={() => {
+              addToCart(
+                {
+                  id: product.id,
+                  sku: product.sku,
+                  slug: product.slug,
+                  name: product.name,
+                  price: unitPrice,
+                  image: product.image,
+                },
+                quantity
+              );
+              toast.success(`${product.name} (${bn(quantity)} প্যাক) কার্টে যোগ হয়েছে!`);
+            }}
+          >
+            <ShoppingCart className="size-4" />
+            কার্টে যোগ করুন (অন্য পণ্যের সাথে অর্ডার করতে)
           </Button>
 
           <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">

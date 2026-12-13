@@ -43,7 +43,14 @@ async function run() {
     const image = p.product_image?.startsWith('http')
       ? p.product_image
       : `${SITE}${p.product_image || ''}`;
-    const availability = (p.stock ?? 0) > 0 ? 'in stock' : 'out of stock';
+    const availability =
+      p.stock_status_override === 'out_of_stock'
+        ? 'out of stock'
+        : p.stock_status_override === 'in_stock' || p.stock_status_override === 'low_stock'
+          ? 'in stock'
+          : (p.stock ?? 0) > 0
+            ? 'in stock'
+            : 'out of stock';
     const description = (p.short_description || p.full_description || p.name || '')
       .replace(/<[^>]+>/g, '')
       .slice(0, 4900);

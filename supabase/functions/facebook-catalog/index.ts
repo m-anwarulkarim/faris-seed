@@ -39,7 +39,7 @@ Deno.serve(async (req) => {
   // Pull all visible, in-stock products (Facebook accepts out of stock too via availability tag)
   const { data: products, error } = await supabase
     .from("products")
-    .select("id, name, slug, short_description, full_description, product_image, regular_price, offer_price, stock, category, sku, tag, is_hidden, stock_out_display")
+    .select("id, name, slug, short_description, full_description, product_image, regular_price, offer_price, stock, category, sku, tag, is_hidden, stock_status_override")
     .eq("is_hidden", false)
     .order("created_at", { ascending: false })
     .limit(5000);
@@ -55,9 +55,13 @@ Deno.serve(async (req) => {
       ? p.product_image
       : `${SITE}${p.product_image || ""}`;
     const availability =
-      p.stock_out_display === "visible" || (p.stock ?? 0) <= 0
+      p.stock_status_override === "out_of_stock"
         ? "out of stock"
-        : "in stock";
+        : p.stock_status_override === "in_stock" || p.stock_status_override === "low_stock"
+          ? "in stock"
+          : (p.stock ?? 0) > 0
+            ? "in stock"
+            : "out of stock";
     const description = (p.short_description || p.full_description || p.name || "")
       .replace(/<[^>]+>/g, "")
       .slice(0, 4900);

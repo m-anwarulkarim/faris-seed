@@ -447,7 +447,7 @@ async function handleCatalogFeed(format: "xml" | "csv", env: Env): Promise<Respo
     catHeaders.Authorization = `Bearer ${supabaseKey}`;
   }
   const res = await fetch(
-    `${supabaseUrl}/rest/v1/products?is_hidden=eq.false&select=id,name,slug,short_description,full_description,product_image,regular_price,offer_price,stock,category,sku,stock_out_display&order=created_at.desc`,
+    `${supabaseUrl}/rest/v1/products?is_hidden=eq.false&select=id,name,slug,short_description,full_description,product_image,regular_price,offer_price,stock,category,sku,stock_status_override&order=created_at.desc`,
     { headers: catHeaders }
   );
 
@@ -464,9 +464,13 @@ async function handleCatalogFeed(format: "xml" | "csv", env: Env): Promise<Respo
       ? p.product_image
       : `${SITE}${p.product_image || ""}`;
     const availability =
-      p.stock_out_display === "visible" || (p.stock ?? 0) <= 0
+      p.stock_status_override === "out_of_stock"
         ? "out of stock"
-        : "in stock";
+        : p.stock_status_override === "in_stock" || p.stock_status_override === "low_stock"
+          ? "in stock"
+          : (p.stock ?? 0) > 0
+            ? "in stock"
+            : "out of stock";
     const description = (p.short_description || p.full_description || p.name || "")
       .replace(/<[^>]+>/g, "")
       .slice(0, 4900);

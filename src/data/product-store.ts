@@ -171,45 +171,66 @@ export function fromDbRow(p: any): ProductRecord {
   };
 }
 
+let catalogDbSyncStarted = false;
+let catalogDbFetchInFlight: Promise<void> | null = null;
+let catalogRealtimeChannel: ReturnType<typeof supabase.channel> | null = null;
+
+async function fetchCatalogFromDb(): Promise<void> {
+  if (catalogDbFetchInFlight) return catalogDbFetchInFlight;
+
+  catalogDbFetchInFlight = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from("products")
+        .select("*")
+        .or("is_hidden.is.null,is_hidden.eq.false")
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: false });
+
+      if (!error && data && data.length > 0) {
+        snapshot = data.map(fromDbRow);
+        listeners.forEach((l) => l());
+      }
+    } catch {
+      // Keep existing snapshot/seed catalog if network fails
+    } finally {
+      catalogDbFetchInFlight = null;
+    }
+  })();
+
+  return catalogDbFetchInFlight;
+}
+
+function ensureCatalogDbSync() {
+  if (catalogDbSyncStarted || !isBrowser()) return;
+  catalogDbSyncStarted = true;
+
+  void fetchCatalogFromDb();
+
+  try {
+    if (!catalogRealtimeChannel) {
+      catalogRealtimeChannel = supabase
+        .channel("public-products-rt")
+        .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => {
+          void fetchCatalogFromDb();
+        })
+        .subscribe();
+    }
+  } catch {
+    // Realtime is best-effort; never crash the UI if subscription fails
+  }
+}
+
 /** Client-synced catalog; renders the seed list during SSR/first paint, updates from DB. */
 export function useCatalog(): ProductRecord[] {
-  const [list, setList] = useState<ProductRecord[]>(getCatalog());
+  const [list, setList] = useState<ProductRecord[]>(() => getCatalog());
 
   useEffect(() => {
-    let cancelled = false;
-    async function fetchFromDb() {
-      try {
-        const { data, error } = await supabase
-          .from("products")
-          .select("*")
-          .or("is_hidden.is.null,is_hidden.eq.false")
-          .order("position", { ascending: true })
-          .order("created_at", { ascending: false });
-
-        if (!cancelled && !error && data && data.length > 0) {
-          const dbProducts = data.map(fromDbRow);
-          setList(dbProducts);
-          snapshot = dbProducts;
-        }
-      } catch {}
-    }
-
-    void fetchFromDb();
-
-    const channel = supabase
-      .channel("public-products-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => {
-        void fetchFromDb();
-      })
-      .subscribe();
-
     const unsub = subscribeProducts(() => setList(getCatalog()));
-
-    return () => {
-      cancelled = true;
-      supabase.removeChannel(channel);
-      unsub();
-    };
+    ensureCatalogDbSync();
+    // Sync immediately in case snapshot already updated before mount
+    setList(getCatalog());
+    return unsub;
   }, []);
 
   return list;
